@@ -427,6 +427,7 @@ static void pad_ready(struct gip_client *gc)
 		p->connected = 1;
 		gc->user = p;
 		xa_log("pad %d: ready (client %d)\n", i, gc->xc->wcid);
+		xa_xinput_set_battery(i, gc->battery_level);
 		xa_xinput_bind(i);
 		return;
 	}
@@ -458,6 +459,14 @@ static void pad_input(struct gip_client *gc, const struct gip_gamepad_state *s)
 		       s->guide ? " Guide" : "");
 }
 
+static void pad_battery(struct gip_client *gc, u8 level)
+{
+	struct xa_pad *p = pad_for(gc);
+
+	if (p)
+		xa_xinput_set_battery((int)(p - g_xa.pads), level);
+}
+
 static void pad_gone(struct gip_client *gc)
 {
 	struct xa_pad *p = pad_for(gc);
@@ -473,6 +482,7 @@ static void pad_gone(struct gip_client *gc)
 static const struct gip_ops pad_ops = {
 	.ready = pad_ready,
 	.input = pad_input,
+	.battery = pad_battery,
 	.gone = pad_gone,
 };
 
@@ -1004,9 +1014,12 @@ static void run_adapter(const u8 *fw, u32 fw_len)
 				if (xa_xinput_take_power_off(slot)) {
 					int perr = gip_power_off(gc);
 
-					if (perr)
-						xa_log("pad %d: power off failed: %d\n", slot,
-						       perr);
+					if (perr == -XA_ENOSPC)
+						xa_xinput_request_power_off(slot);
+					else if (perr)
+						xa_log("pad %d: power off failed: %d\n", slot, perr);
+					else
+						xa_log("pad %d: power off queued\n", slot);
 				}
 			}
 			gip_poll(gc);

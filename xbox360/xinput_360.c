@@ -88,6 +88,8 @@ struct xpad {
 };
 
 static struct xpad g_xpad[4];
+/* Set by the driver thread before binding. do_bind() resets g_xpad on the XAM thread. */
+static volatile u8 g_battery_level[4];
 
 /* Debug switches, writable over xbdm (addresses: llvm-nm out/xa.exe): a per-hook enable bit
  * (1 = our behaviour, 0 = pass through) and call counters, to narrow a problem down to one
@@ -241,7 +243,7 @@ HOOK long XaDevInfoHookC(u32 ctx, u32 flag, u32 *out, u32 *pending)
 		*pending = 0;
 	if (out) {
 		memset(out, 0, 7 * sizeof(u32));
-		out[2] = 3; /* battery level: full */
+		out[2] = g_battery_level[p - g_xpad];
 		/* 0x10000000 = wireless (3-button menu); else 0x20000000 (console-only) */
 		out[3] = (d_power.target && xa_xi_on[4]) ? 0x10000000 : 0x20000000;
 		out[4] = (u32)(p - g_xpad);
@@ -258,8 +260,7 @@ HOOK long XaPowerDownHookC(u32 ctx)
 	if (!p || !xa_xi_on[4])
 		return ((power_down_t)d_power.trampoline)(ctx);
 	/* defer USB/GIP work to the driver thread, as XaSetStateHookC does for rumble */
-	p->power_off_pending = 1;
-	BARRIER();
+	xa_xinput_request_power_off((int)(p - g_xpad));
 	return 0;
 }
 
@@ -414,7 +415,7 @@ void xa_xinput_unbind(int slot)
 	if (!p->active)
 		return;
 	p->active = 0; /* the read hook stops serving it now; XAM hears it on the XAM thread */
-	p->power_off_pending = 0;
+	__atomic_store_n(&p->power_off_pending, 0, __ATOMIC_RELAXED);
 	p->guide_down_ms = 0;
 	p->guide_long_sent = 0;
 	BARRIER();
@@ -491,11 +492,10 @@ static void check_guide_hold(int slot, u64 now)
 	}
 	if (now - p->guide_down_ms < GUIDE_LONG_PRESS_MS)
 		return;
-	p->guide_long_sent = 1;
-	if (xa_guide && (pGuideDispatch || pGuideCallback)) {
+	if (xa_guide && (pGuideDispatch || pGuideCallback) && xam_request(REQ_GUIDE_HOLD, slot)) {
+		p->guide_long_sent = 1;
 		p->guide_sent_ms = now;
 		xa_log("xinput: pad %d guide hold\n", slot);
-		xam_request(REQ_GUIDE_HOLD, slot);
 	}
 }
 
@@ -546,17 +546,18 @@ void xa_xinput_update(int slot, const struct gip_gamepad_state *s)
 	} else if (p->guide_down_ms) {
 		u64 now = xa_now_ms();
 		u64 held = now >= p->guide_down_ms ? now - p->guide_down_ms : 0;
-		u8 long_sent = p->guide_long_sent;
 
-		p->guide_down_ms = 0;
-		p->guide_long_sent = 0;
-		if (!long_sent && held < GUIDE_LONG_PRESS_MS && xa_guide &&
-		    (pGuideDispatch || pGuideCallback) &&
-		    now - p->guide_sent_ms >= GUIDE_DEBOUNCE_MS) {
+		if (held >= GUIDE_LONG_PRESS_MS)
+			check_guide_hold(slot, now);
+		else if (!p->guide_long_sent && xa_guide &&
+			 (pGuideDispatch || pGuideCallback) &&
+			 now - p->guide_sent_ms >= GUIDE_DEBOUNCE_MS &&
+			 xam_request(REQ_GUIDE, slot)) {
 			p->guide_sent_ms = now;
 			xa_log("xinput: pad %d guide\n", slot);
-			xam_request(REQ_GUIDE, slot);
 		}
+		p->guide_down_ms = 0;
+		p->guide_long_sent = 0;
 	}
 }
 
@@ -590,10 +591,15 @@ bool xa_xinput_take_power_off(int slot)
 {
 	struct xpad *p = &g_xpad[slot];
 
-	if (!p->active || !p->power_off_pending)
-		return false;
-	p->power_off_pending = 0;
-	BARRIER();
-	xa_log("xinput: pad %d power off\n", slot);
-	return true;
+	return p->active && __atomic_exchange_n(&p->power_off_pending, 0, __ATOMIC_RELAXED);
+}
+
+void xa_xinput_request_power_off(int slot)
+{
+	__atomic_store_n(&g_xpad[slot].power_off_pending, 1, __ATOMIC_RELAXED);
+}
+
+void xa_xinput_set_battery(int slot, u8 level)
+{
+	g_battery_level[slot] = level;
 }

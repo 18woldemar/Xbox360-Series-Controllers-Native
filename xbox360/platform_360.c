@@ -486,7 +486,7 @@ int xa_usb_bulk_out(struct xa_usb *usb, u8 ep, const void *data, int len)
 		if (len > OUT_BUF)
 			return -XA_EINVAL;
 		if (out_head - out_tail >= OUT_FIFO)
-			return 0; /* FIFO full (32 deep): only happens under extreme overload */
+			return -XA_ENOSPC;
 		i = out_head % OUT_FIFO;
 		memcpy(out_fifo_buf[i], data, len);
 		out_fifo_len[i] = (u16)len;

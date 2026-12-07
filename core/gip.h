@@ -44,6 +44,7 @@ struct gip_client;
 struct gip_ops {
 	void (*ready)(struct gip_client *gc);   /* authenticated, input flows */
 	void (*input)(struct gip_client *gc, const struct gip_gamepad_state *state);
+	void (*battery)(struct gip_client *gc, u8 level);
 	void (*gone)(struct gip_client *gc);    /* controller turned off */
 };
 
@@ -70,6 +71,7 @@ struct gip_client {
 	u8 sequence;
 	u16 vendor, product, version;
 	bool identified, gamepad;
+	u8 battery_level; /* GIP status level 0..3, cleared on disconnect */
 
 	struct gip_chunk_buf in;  /* chunked packet being received */
 	struct gip_chunk_buf out; /* chunked packet being sent */

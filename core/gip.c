@@ -24,6 +24,7 @@
 #define GIP_PKT_COALESCE_COUNT 5
 #define GIP_CHUNK_BUF_MAX_LENGTH 0xffff
 
+#define GIP_STATUS_BATTERY_LEVEL 0x03
 #define GIP_STATUS_CONNECTED BIT(7)
 #define GIP_VKEY_LEFT_WIN 0x5b
 #define GIP_LED_BRIGHTNESS_DEFAULT 20
@@ -624,6 +625,7 @@ static void reset_session(struct gip_client *gc)
 	free_chunk(&gc->in);
 	free_chunk(&gc->out);
 	gc->identified = gc->gamepad = false;
+	gc->battery_level = 0;
 	gc->vendor = gc->product = gc->version = 0;
 	memset(&gc->auth, 0, sizeof(gc->auth));
 	memset(&gc->state, 0, sizeof(gc->state));
@@ -636,11 +638,23 @@ static int handle_status(struct gip_client *gc, const u8 *data, u32 len)
 	if (len < 4)
 		return -XA_EINVAL;
 
-	if (!(data[0] & GIP_STATUS_CONNECTED) && gc->identified) {
+	if (data[0] & GIP_STATUS_CONNECTED) {
+		u8 level = data[0] & GIP_STATUS_BATTERY_LEVEL;
+
+		if (gc->battery_level != level) {
+			gc->battery_level = level;
+			if (gc->ops && gc->ops->battery)
+				gc->ops->battery(gc, level);
+		}
+		return 0;
+	}
+	if (gc->identified) {
 		xa_log("gip: client %d turned off\n", gc->xc->wcid);
 		reset_session(gc);
 		if (gc->ops && gc->ops->gone)
 			gc->ops->gone(gc);
+	} else {
+		gc->battery_level = 0;
 	}
 	return 0;
 }

@@ -42,6 +42,8 @@ bool xa_xinput_take_rumble(int slot, u8 *left, u8 *right);
 
 /* true once when the console's power menu asks to turn off pad `slot` */
 bool xa_xinput_take_power_off(int slot);
+void xa_xinput_request_power_off(int slot);
+void xa_xinput_set_battery(int slot, u8 level);
 
 /* log the hook counters when they change (throttled); called from the driver thread */
 void xa_xinput_debug_log(void);
