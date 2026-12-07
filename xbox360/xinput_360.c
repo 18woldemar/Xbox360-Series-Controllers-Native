@@ -40,24 +40,7 @@ static const u32 XAM_BIND_SIG[2] = { 0x7c8b2378, 0x7ca42b78 };
 #define XAM_THREAD_FLAGS (0x2 | (1u << 4) << 24)
 #define XAM_THREAD_STACK 0x4000
 #define XAM_QUEUE 16 /* requests: driver thread -> XAM thread (single producer/consumer) */
-enum { REQ_BIND = 1, REQ_UNBIND, REQ_GUIDE, REQ_GUIDE_HOLD, REQ_NOTIFY };
-
-/* On-screen notifications (XNotifyQueueUI, xam ord 656 in every XAM version hiddriver360 supports).
- * Its prototype is (type, user index, u64 areas, text, context): the u64 is the third
- * argument, so it's declared u32 here to keep text and context in r6/r7 as XAM expects
- * (a ppc32 u64 would take a register pair). Type 14 shows text with the review icon. */
-#define ORD_XNotifyQueueUI 656
-#define NOTIFY_TYPE 14
-#define NOTIFY_USER_ANY 0xff
-#define NOTIFY_AREAS 1
-static const char *const notify_text[XA_NOTIFY_COUNT] = {
-	[XA_NOTIFY_STARTING] = "Wireless adapter: starting",
-	[XA_NOTIFY_READY] = "Wireless adapter: ready",
-	[XA_NOTIFY_NO_FIRMWARE] = "Wireless adapter: firmware missing",
-	[XA_NOTIFY_NO_FIRMWARE_02FE] = "Wireless adapter: 02fe firmware missing",
-	[XA_NOTIFY_NO_FIRMWARE_02E6] = "Wireless adapter: 02e6 firmware missing",
-};
-static u16 notify_wide[XA_NOTIFY_COUNT][40]; /* kept alive: the queue may hold the pointer */
+enum { REQ_BIND = 1, REQ_UNBIND, REQ_GUIDE, REQ_GUIDE_HOLD };
 
 /* our device contexts and controller ids, as hiddriver360 picks them */
 #define CONTEXT_BASE 0x10000005
@@ -135,19 +118,6 @@ static int (*pXamUserBind)(u32 controller_id, u32 context, u8 category, int disc
 			   u8 *user_index);
 static long (*pGuideDispatch)(u32 context, u32 zero1, u32 action); /* krnl ord 632 */
 static void (*pGuideCallback)(u32 context, u32 zero1, u32 action); /* table fallback */
-static void (*pXNotifyQueueUI)(u32 type, u32 user, u32 areas, const u16 *text, void *context);
-/* Notify TLS bind (see docs/INVESTIGATION.md): XAM's create gate reads a per-thread
- * notify context via TlsGetValue, and nothing ever sets that slot for our XAM thread
- * (the only binder runs inside XAM's init windows and clears the slot again when the
- * window ends). We bind it ourselves right before each XNotifyQueueUI call: pair[0] =
- * the notify singleton (its +0xc is the context, +4 a refcount, +8 flags), which
- * satisfies the gate chain V -> *V -> context. After the first successful create the
- * TLS-free merge path takes over. */
-static int (*pTlsSetValue)(u32 index, const void *value); /* xboxkrnl ord 341 */
-static u32 xa_notify_pair[2];
-#define XAM_TLS_INDEX_GLOB 0x81A82570u  /* TlsAlloc result of XAM's notify init */
-#define XAM_SINGLETON_GLOB 0x81AA07A8u  /* lazily created notify singleton */
-#define ORD_TlsSetValue 341
 static volatile u32 xam_queue[XAM_QUEUE]; /* (request << 8) | slot */
 static volatile u32 xam_head, xam_tail;
 static volatile u32 xam_stop, xam_running;
@@ -314,8 +284,6 @@ int xa_xinput_init(void)
 	XexGetProcedureAddress(krnl, ORD_XInputdGuideCallback, &guide_dispatch);
 	XexGetProcedureAddress(xam, ORD_XamInputGetCapabilitiesEx, &caps);
 	XexGetProcedureAddress(xam, ORD_XamInputSetState, &set_state);
-	XexGetProcedureAddress(xam, ORD_XNotifyQueueUI, (void *)&pXNotifyQueueUI); /* optional */
-	XexGetProcedureAddress(krnl, ORD_TlsSetValue, (void *)&pTlsSetValue); /* notify tls bind */
 	if (!read_state || !caps || !set_state) {
 		xa_log("xinput: read=%08x caps=%08x set=%08x\n", (u32)read_state, (u32)caps,
 		       (u32)set_state);
@@ -406,25 +374,11 @@ void xa_xinput_shutdown(void)
 	xa_log("xinput: hooks removed\n");
 }
 
-/* Notify requests run INLINE on the calling (driver) thread: XAM's dispatcher only
- * takes its direct path when KeGetCurrentProcessType()==2. The driver thread has
- * proc=0x02 (verified live via xbdm threadinfo), the XAM-hook thread proc=0x04 -
- * queueing the notify made every call take the indirect path, whose insert rejects
- * our message by default (no create, the pending counter stays 0, no toast ever).
- * The caller sets its payload fields before this runs, so ordering is preserved. */
-static void do_notify(int msg);
-
 /* driver thread: queue a request for the XAM thread; false if the queue is full */
 static bool xam_request(u32 req, int slot)
 {
 	u32 head = xam_head;
 
-	if (req == REQ_NOTIFY) {
-		if (!pXNotifyQueueUI)
-			return false;
-		do_notify(slot);
-		return true;
-	}
 	if (!xam_running || head - xam_tail >= XAM_QUEUE)
 		return false;
 	xam_queue[head % XAM_QUEUE] = req << 8 | (u32)slot;
@@ -488,47 +442,6 @@ static void do_unbind(int slot)
 	xa_log("xinput: pad %d unbound\n", slot);
 }
 
-void xa_xinput_notify(int msg)
-{
-	if (msg >= 0 && msg < XA_NOTIFY_COUNT && !xam_request(REQ_NOTIFY, msg))
-		xa_log("xinput: notification %d not queued\n", msg);
-}
-
-/* Bind the calling thread to XAM's notify TLS slot (see the block at the function
- * pointers above). Index and singleton are re-read on every call, which covers the
- * lazy TlsAlloc/singleton timing (XAM's notify init can run minutes after boot).
- * Without a singleton the first call is allowed to fail; from the second call on the
- * bind works and the merge path takes over. */
-static void xa_bind_notify_tls(void)
-{
-	u32 idx, single;
-
-	if (!pTlsSetValue)
-		return;
-	idx = *(volatile u32 *)XAM_TLS_INDEX_GLOB;
-	single = *(volatile u32 *)XAM_SINGLETON_GLOB;
-	if (!single)
-		return;
-	xa_notify_pair[0] = single;
-	pTlsSetValue(idx, xa_notify_pair);
-}
-
-static void do_notify(int msg)
-{
-	u16 *w = notify_wide[msg];
-	const char *s = notify_text[msg];
-	int i;
-
-	if (!pXNotifyQueueUI)
-		return;
-	for (i = 0; s[i] && i < (int)ARRAY_SIZE(notify_wide[0]) - 1; i++)
-		w[i] = (u8)s[i];
-	w[i] = 0;
-	xa_bind_notify_tls();
-	pXNotifyQueueUI(NOTIFY_TYPE, NOTIFY_USER_ANY, NOTIFY_AREAS, w, 0);
-	xa_log("xinput: notified \"%s\"\n", s);
-}
-
 static void do_guide(int slot, u32 action)
 {
 	if (pGuideDispatch)
@@ -542,7 +455,6 @@ HOOK u32 XaXamThreadC(void *context)
 {
 	(void)context;
 	xam_running = 1;
-	do_notify(XA_NOTIFY_STARTING); /* at boot this is while the other plugins still load */
 	while (!xam_stop) {
 		while (xam_tail != xam_head) {
 			u32 r = xam_queue[xam_tail % XAM_QUEUE];
@@ -558,8 +470,6 @@ HOOK u32 XaXamThreadC(void *context)
 				do_guide(slot, 0);
 			else if (r >> 8 == REQ_GUIDE_HOLD)
 				do_guide(slot, 1);
-			else if (r >> 8 == REQ_NOTIFY)
-				do_notify((int)(r & 0xff));
 		}
 		xa_sleep_ms(10);
 	}

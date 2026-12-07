@@ -34,10 +34,9 @@
 static const struct {
 	u16 pid;
 	const char *firmware;
-	int no_firmware; /* the notification when it's plugged in and its firmware is missing */
 } adapters[] = {
-	{ 0x02FE, "xone_dongle_02fe.bin", XA_NOTIFY_NO_FIRMWARE_02FE },
-	{ 0x02E6, "xone_dongle_02e6.bin", XA_NOTIFY_NO_FIRMWARE_02E6 },
+	{ 0x02FE, "xone_dongle_02fe.bin" },
+	{ 0x02E6, "xone_dongle_02e6.bin" },
 };
 
 /* the firmware is looked for next to xa.xex first, then in Apps\xadapter on the HDD and
@@ -981,7 +980,6 @@ static void run_adapter(const u8 *fw, u32 fw_len)
 	}
 	g_xa.state = XA_RUNNING;
 	xa_log("xa: radio up, waiting for controllers\n");
-	xa_xinput_notify(XA_NOTIFY_READY);
 	xa_usb_out_async(1); /* steady state: never block the loop on an OUT */
 
 	while (!g_usb.gone && !g_usb.broken && !g_release) {
@@ -1132,7 +1130,6 @@ BODY u32 XaThreadC(void *context)
 	if (!load_all_firmware()) {
 		xa_log("xa: no firmware found after %u s, giving up\n", BOOT_RETRY_MS / 1000);
 		g_xa.state = XA_NO_FIRMWARE;
-		xa_xinput_notify(XA_NOTIFY_NO_FIRMWARE);
 		for (;;)
 			wait_ms(1000);
 	}
@@ -1167,7 +1164,6 @@ BODY u32 XaThreadC(void *context)
 		} else {
 			xa_log("xa: no %s for this adapter\n", adapters[a].firmware);
 			g_xa.state = XA_NO_FIRMWARE;
-			xa_xinput_notify(adapters[a].no_firmware);
 		}
 
 		/* gone, or unusable until it is re-plugged: drop clients, wait for removal

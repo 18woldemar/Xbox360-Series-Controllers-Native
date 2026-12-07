@@ -43,12 +43,5 @@ bool xa_xinput_take_rumble(int slot, u8 *left, u8 *right);
 /* true once when the console's power menu asks to turn off pad `slot` */
 bool xa_xinput_take_power_off(int slot);
 
-/* on-screen notifications, shown by the XAM thread; "starting" is shown when it starts */
-enum {
-	XA_NOTIFY_STARTING, XA_NOTIFY_READY, XA_NOTIFY_NO_FIRMWARE, XA_NOTIFY_NO_FIRMWARE_02FE,
-	XA_NOTIFY_NO_FIRMWARE_02E6, XA_NOTIFY_COUNT
-};
-void xa_xinput_notify(int msg);
-
 /* log the hook counters when they change (throttled); called from the driver thread */
 void xa_xinput_debug_log(void);

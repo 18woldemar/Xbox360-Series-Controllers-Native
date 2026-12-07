@@ -35,7 +35,6 @@ flowchart LR
 - 🔌 **Loads at boot** as a `launch.ini` plugin and picks up an adapter that's already plugged
   in. No replugging.
 - 🔁 Paired controllers **reconnect by themselves** whenever they're switched on.
-- 🔔 On-screen notifications when the driver starts and when the adapter is ready.
 - 🤝 Leaves the console's own wireless receiver alone, so original 360 controllers keep working.
 
 ## 📋 Requirements
@@ -87,9 +86,6 @@ flowchart LR
    ```
 
 5. Plug in the adapter and restart the console.
-
-When the plugin loads, the console shows *Wireless adapter: starting*; a few seconds after the
-dashboard is up, *Wireless adapter: ready*.
 
 ## 🎮 Pairing and use
 

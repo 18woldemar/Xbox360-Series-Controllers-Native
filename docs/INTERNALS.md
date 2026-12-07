@@ -99,7 +99,7 @@ This follows hiddriver360's route:
   can open. `XInputdPowerDownDevice` (kernel 609, `0x800F6F00`) is also hooked: **Turn off
   controller** queues a GIP power-off command for the driver thread to send. Other contexts
   pass through to the original functions.
-- Every XAM call (bind, unbind, Guide, notifications) runs on a dedicated thread, never on the
+- Every XAM call (bind, unbind, Guide) runs on a dedicated thread, never on the
   driver thread.
 
 The hooks (`detour.c`) replace a function's first four instructions with a far branch and run
@@ -107,9 +107,6 @@ the originals from a trampoline. Each trampoline builds its branch in a scratch 
 the relocated instructions don't use, decoded per opcode: the XAM functions start with
 `mflr r12; bl __savegprlr`, and `__savegprlr` stores r12 as the return address. While a hook is
 written, callers are parked on a `b .` instruction.
-
-Notifications use `XNotifyQueueUI` (xam 656). Its third parameter is a 64-bit value; it's
-declared 32-bit so that the text and context land in r6 and r7, as XAM expects.
 
 ## Threads and priorities
 
