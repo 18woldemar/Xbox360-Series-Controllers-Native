@@ -27,6 +27,8 @@
 #define GIP_STATUS_CONNECTED BIT(7)
 #define GIP_VKEY_LEFT_WIN 0x5b
 #define GIP_LED_BRIGHTNESS_DEFAULT 20
+#define GIP_PWR_ON 0x00
+#define GIP_PWR_OFF 0x04
 
 enum gip_command {
 	GIP_CMD_ACKNOWLEDGE = 0x01,
@@ -544,7 +546,7 @@ static int auth_rx(struct gip_client *gc, const u8 *data, u32 len)
 
 static int start_gamepad(struct gip_client *gc)
 {
-	static const u8 power_on[1] = { 0x00 };
+	static const u8 power_on[1] = { GIP_PWR_ON };
 	static const u8 led_on[3] = { 0x00, 0x01, GIP_LED_BRIGHTNESS_DEFAULT };
 	/* all motors off; also required by some gamepads before they send input */
 	static const u8 rumble_stop[9] = { 0x00, 0x0f, 0, 0, 0, 0, 0xff, 0x00, 0xeb };
@@ -648,7 +650,7 @@ static int handle_status(struct gip_client *gc, const u8 *data, u32 len)
 #define GIP_GP_RUMBLE_DELAY_MS 10
 #define GIP_GP_RUMBLE_MAX 100
 
-static const u8 power_off = 0x04;
+static const u8 power_off = GIP_PWR_OFF;
 
 int gip_power_off(struct gip_client *gc)
 {
