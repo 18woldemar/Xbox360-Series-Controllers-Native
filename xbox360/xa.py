@@ -29,6 +29,7 @@ import os
 import struct
 import sys
 import time
+from typing import Any
 
 B = "\\"
 FOLDER = "Usb0:" + B + "Apps" + B + "xadapter"
@@ -220,7 +221,7 @@ def reload():
         print("no previous build held the adapter: plug it in now")
 
 
-def read_status(x, addr):
+def read_status(x, addr) -> dict[str, Any] | None:
     w = x.u32s(addr, 20)
     if not w or w[0] != 0x58413336:
         return None

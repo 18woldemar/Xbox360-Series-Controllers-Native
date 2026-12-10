@@ -6,13 +6,16 @@
 #include "detour.h"
 #include "xinput_360.h"
 
+#ifndef BARRIER
 #define BARRIER() __asm__ __volatile__("lwsync" ::: "memory")
+#endif
 
 /* ordinals */
 #define ORD_XInputdReadState 486          /* xboxkrnl.exe */
 #define ORD_XInputdGetDeviceInfo 492      /* xboxkrnl.exe (0x800f6d50 on 17559) */
 #define ORD_XInputdPowerDownDevice 609    /* xboxkrnl.exe (0x800f6f00 on 17559) */
 #define ORD_XInputdGuideCallback 632      /* xboxkrnl.exe (0x8012bb88 on 17559) */
+#define ORD_KeIpiGenericCall 124
 #define ORD_XamInputGetCapabilitiesEx 685 /* xam.xex */
 #define ORD_XamInputSetState 402          /* xam.xex */
 
@@ -85,6 +88,8 @@ struct xpad {
 	volatile u32 rumble_pending; /* XamInputSetState -> driver thread */
 	volatile u8 rumble_left, rumble_right;
 	volatile u32 power_off_pending; /* ord 609 hook -> driver thread */
+	volatile u32 bind_done;
+	volatile s32 bind_result;
 };
 
 static struct xpad g_xpad[4];
@@ -270,7 +275,7 @@ int xa_xinput_init(void)
 {
 	HANDLE krnl, xam;
 	void *read_state = 0, *caps = 0, *set_state = 0, *dev_info = 0, *power_down = 0;
-	void *guide_dispatch = 0;
+	void *guide_dispatch = 0, *ipi = 0;
 	u32 *bind = (u32 *)ADDR_XamUserBind;
 	int err = 0;
 
@@ -283,9 +288,10 @@ int xa_xinput_init(void)
 	XexGetProcedureAddress(krnl, ORD_XInputdGetDeviceInfo, &dev_info);
 	XexGetProcedureAddress(krnl, ORD_XInputdPowerDownDevice, &power_down);
 	XexGetProcedureAddress(krnl, ORD_XInputdGuideCallback, &guide_dispatch);
+	XexGetProcedureAddress(krnl, ORD_KeIpiGenericCall, &ipi);
 	XexGetProcedureAddress(xam, ORD_XamInputGetCapabilitiesEx, &caps);
 	XexGetProcedureAddress(xam, ORD_XamInputSetState, &set_state);
-	if (!read_state || !caps || !set_state) {
+	if (!read_state || !caps || !set_state || !ipi) {
 		xa_log("xinput: read=%08x caps=%08x set=%08x\n", (u32)read_state, (u32)caps,
 		       (u32)set_state);
 		return -XA_ENODEV;
@@ -304,6 +310,7 @@ int xa_xinput_init(void)
 		return -XA_EINVAL;
 	}
 	pXamUserBind = (void *)bind;
+	detour_init(ipi);
 
 	/* prefer kernel ord 632 (reads cb[3] live); keep the table check as fallback/log */
 	pGuideDispatch = guide_dispatch;
@@ -321,8 +328,11 @@ int xa_xinput_init(void)
 		HANDLE thread;
 		u32 tid;
 
-		ExCreateThread(&thread, XAM_THREAD_STACK, &tid, 0, (void *)XaXamThread, 0,
-			       XAM_THREAD_FLAGS);
+		if (ExCreateThread(&thread, XAM_THREAD_STACK, &tid, 0, (void *)XaXamThread, 0,
+				   XAM_THREAD_FLAGS) < 0) {
+			xa_log("xinput: cannot start the XAM thread\n");
+			return -XA_EIO;
+		}
 	}
 
 	if (xa_xi_on[0])
@@ -401,11 +411,20 @@ void xa_xinput_release(void)
 
 int xa_xinput_bind(int slot)
 {
+	struct xpad *p = &g_xpad[slot];
+
+	p->bind_done = 0;
+	BARRIER();
 	if (!pXamUserBind || !xam_request(REQ_BIND, slot)) {
 		xa_log("xinput: pad %d not bound (XAM thread not ready)\n", slot);
-		return -1;
+		return -XA_ENODEV;
 	}
-	return 0;
+	for (int ms = 0; !p->bind_done && xam_running && ms < 1000; ms++)
+		xa_sleep_ms(1);
+	BARRIER();
+	if (!p->bind_done)
+		return -XA_ETIMEDOUT;
+	return p->bind_result;
 }
 
 void xa_xinput_unbind(int slot)
@@ -427,14 +446,23 @@ static void do_bind(int slot)
 {
 	struct xpad *p = &g_xpad[slot];
 	u8 user = 0xff;
+	int status;
 
 	memset(p, 0, sizeof(*p));
 	p->context = CONTEXT_BASE + slot;
-	pXamUserBind(CONTROLLER_ID_BASE + slot, p->context, 0, 0, &user);
-	p->user_index = user == 0xff ? 0 : user;
+	status = pXamUserBind(CONTROLLER_ID_BASE + slot, p->context, 0, 0, &user);
+	if (status < 0 || user == 0xff) {
+		p->bind_result = status < 0 ? status : -XA_ENODEV;
+		xa_log("xinput: pad %d bind failed: %d\n", slot, p->bind_result);
+	} else {
+		p->user_index = user;
+		BARRIER();
+		p->active = 1;
+		p->bind_result = 0;
+		xa_log("xinput: pad %d bound as user %d\n", slot, p->user_index);
+	}
 	BARRIER();
-	p->active = 1;
-	xa_log("xinput: pad %d bound as user %d\n", slot, p->user_index);
+	p->bind_done = 1;
 }
 
 static void do_unbind(int slot)

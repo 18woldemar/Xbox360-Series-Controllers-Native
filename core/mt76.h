@@ -84,6 +84,7 @@ void xa_mt_put_txwi(u8 *p, u16 flags, u16 rate, u8 ack_ctl, u8 wcid, u16 len);
  * reopen the device and call it again (it then takes the warm path) */
 #define XA_MT_REENUMERATE 1
 
+bool xa_mt_firmware_valid(const u8 *fw, u32 fw_len);
 int xa_mt_load_firmware(struct xa_mt *mt, const u8 *fw, u32 fw_len);
 int xa_mt_init_radio(struct xa_mt *mt);
 void xa_mt_stop_radio(struct xa_mt *mt);

@@ -25,6 +25,11 @@ struct xa_xfer {
 
 #define XA_XFER_IN_COUNT 2 /* outstanding transfers per IN endpoint */
 
+static inline bool xa_usb_has_bytes(const struct xa_xfer *x, u32 len)
+{
+	return x->length_after >= len;
+}
+
 struct xa_usb {
 	void *volatile node;  /* the adapter's device node, 0 = none */
 	volatile int gone;    /* set when the kernel removes the device */
@@ -74,6 +79,8 @@ int xa_usb_start_in(struct xa_usb *usb, struct xa_xfer *x, u8 ep, u8 *buf, u32 s
  * packet the controller would carry on into the next descriptor of the same transfer. */
 #define XA_USB_IN_MAX 0x5000
 
+/* Discard old frames only after the previous session's IN transfers have stopped. */
+void xa_usb_rx_reset(void);
 /* the next received frame: its length (0 = none), data and endpoint. The data stays
  * valid until the next call. */
 int xa_usb_rx_next(const u8 **data, u8 *ep);

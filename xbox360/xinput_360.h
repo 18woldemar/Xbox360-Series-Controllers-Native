@@ -23,8 +23,8 @@ void xa_xinput_shutdown(void);
 /* unbind all pads in XAM, then xa_xinput_shutdown(): for handing over to a new build */
 void xa_xinput_release(void);
 
-/* bind pad `slot` (0..3) as a virtual controller, on the XAM thread (asynchronous):
- * 0 = queued, -1 = not possible */
+/* bind pad `slot` (0..3) as a virtual controller on the XAM thread and wait for the result:
+ * 0 = bound, negative = not possible */
 int xa_xinput_bind(int slot);
 
 /* unbind pad `slot` (stops serving it at once; XAM is told on the XAM thread) */

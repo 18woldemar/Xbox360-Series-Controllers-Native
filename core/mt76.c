@@ -423,18 +423,28 @@ static int send_firmware_part(struct xa_mt *mt, u32 offset, const u8 *data, u32 
 	return 0;
 }
 
+bool xa_mt_firmware_valid(const u8 *fw, u32 fw_len)
+{
+	u32 ilm_len, dlm_len, payload_len;
+
+	if (fw_len < XA_MT_FW_HDR_LEN)
+		return false;
+	ilm_len = get_le32(fw + 0);
+	dlm_len = get_le32(fw + 4);
+	payload_len = fw_len - XA_MT_FW_HDR_LEN;
+	return ilm_len <= payload_len && dlm_len == payload_len - ilm_len;
+}
+
 static int send_firmware(struct xa_mt *mt, const u8 *fw, u32 fw_len)
 {
 	u32 ilm_len, dlm_len;
 	int err;
 
-	if (fw_len < XA_MT_FW_HDR_LEN)
+	if (!xa_mt_firmware_valid(fw, fw_len))
 		return -XA_EINVAL;
 
 	ilm_len = get_le32(fw + 0);
 	dlm_len = get_le32(fw + 4);
-	if (fw_len != XA_MT_FW_HDR_LEN + ilm_len + dlm_len)
-		return -XA_EINVAL;
 
 	xa_log("mt76: firmware build %.16s\n", (const char *)fw + 16);
 

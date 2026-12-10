@@ -10,6 +10,39 @@
 
 extern u32 xa_trampolines[TRAMPOLINES * DETOUR_TRAMPOLINE_WORDS];
 static int trampolines_used;
+static void *(*ipi_call)(void *function, u32 context);
+
+struct detour_patch {
+	u32 *target;
+	u32 words[4];
+	volatile u32 state;
+};
+
+u32 XaDetourPatch(u32 context);
+static void flush_code(const void *p, int bytes);
+
+__attribute__((used, noinline)) u32 XaDetourPatchC(void *context)
+{
+	struct detour_patch *p = context;
+
+	if (__sync_bool_compare_and_swap(&p->state, 0, 1)) {
+		for (int i = 1; i < 4; i++)
+			p->target[i] = p->words[i];
+		flush_code(p->target, 16);
+		p->target[0] = p->words[0];
+		flush_code(p->target, 4);
+		__atomic_store_n(&p->state, 2, __ATOMIC_RELEASE);
+	}
+	while (__atomic_load_n(&p->state, __ATOMIC_ACQUIRE) != 2)
+		;
+	flush_code(p->target, 16);
+	return 0;
+}
+
+void detour_init(void *ipi)
+{
+	ipi_call = ipi;
+}
 
 #define OP(insn) ((insn) >> 26)
 #define OP_BC 16
@@ -113,6 +146,11 @@ static int relocate(u32 *p, const u32 *at, int scratch)
 /* makes written code visible to instruction fetch */
 static void flush_code(const void *p, int bytes)
 {
+#ifndef __powerpc__
+	(void)p;
+	(void)bytes;
+	return;
+#else
 	for (int i = 0; i < bytes; i += 4) {
 		const u8 *a = (const u8 *)p + i;
 
@@ -125,6 +163,7 @@ static void flush_code(const void *p, int bytes)
 		__asm__ __volatile__("icbi 0, %0" : : "r"(a) : "memory");
 	}
 	__asm__ __volatile__("sync; isync" ::: "memory");
+#endif
 }
 
 int detour_install(struct detour *d, const char *name, void *target, const void *hook)
@@ -134,6 +173,8 @@ int detour_install(struct detour *d, const char *name, void *target, const void 
 
 	if (trampolines_used >= TRAMPOLINES)
 		return -XA_ENOSPC;
+	if (!ipi_call)
+		return -XA_ENODEV;
 	tr = &xa_trampolines[trampolines_used * DETOUR_TRAMPOLINE_WORDS];
 
 	xa_log("detour: %s at %08x: %08x %08x %08x %08x\n", name, (u32)t, t[0], t[1], t[2], t[3]);
@@ -161,17 +202,13 @@ int detour_install(struct detour *d, const char *name, void *target, const void 
 		d->original[i] = t[i];
 	trampolines_used++;
 
-	/* the jump replaces the first 4 instructions (it loads CTR via r12, free at entry).
-	 * Other hardware threads may be calling the function while we patch it: park new
-	 * arrivals on a branch-to-self first, write the rest, then release them. */
+	/* Park new arrivals, then patch while every processor is inside the IPI callback. */
 	far_branch(jump, 12, (u32)hook, BO_ALWAYS, 0, 0);
 	t[0] = 0x48000000; /* b . */
 	flush_code(t, 4);
-	for (int i = 1; i < 4; i++)
-		t[i] = jump[i];
-	flush_code(t, 16);
-	t[0] = jump[0];
-	flush_code(t, 4);
+	struct detour_patch patch = { .target = t };
+	memcpy(patch.words, jump, sizeof(patch.words));
+	ipi_call(XaDetourPatch, (u32)&patch);
 	xa_log("detour: %s hooked (trampoline %08x, %d words, scratch r%d)\n", name, (u32)tr, n,
 	       scratch);
 	return 0;
@@ -185,10 +222,8 @@ void detour_remove(struct detour *d)
 		return;
 	t[0] = 0x48000000; /* b . while the rest is restored (see detour_install) */
 	flush_code(t, 4);
-	for (int i = 1; i < 4; i++)
-		t[i] = d->original[i];
-	flush_code(t, 16);
-	t[0] = d->original[0];
-	flush_code(t, 4);
+	struct detour_patch patch = { .target = t };
+	memcpy(patch.words, d->original, sizeof(patch.words));
+	ipi_call(XaDetourPatch, (u32)&patch);
 	d->target = NULL;
 }

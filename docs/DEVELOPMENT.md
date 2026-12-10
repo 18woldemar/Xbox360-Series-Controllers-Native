@@ -36,11 +36,14 @@ It brings up the radio, pairs controllers and prints their input. `XA_DEBUG=1..3
 traces and raw dumps; `XA_NOSCAN=1` keeps the pairing channel fixed. `tools/readregs.c` reads a
 few MT76 registers, for comparing what two hosts see.
 
-`tests/test_sha256.c` checks the SHA-256/HMAC code against known answers:
+Run the host regression tests from the repository root:
 
 ```bash
-cc -O2 -Wall -o test_sha256 tests/test_sha256.c core/sha256.c && ./test_sha256
+bash tests/run.sh
 ```
+
+They cover SHA-256/HMAC, power-down timing, firmware layout validation, USB frame lengths,
+RX reset, XInput binding, detour patching and Linux transfer cleanup.
 
 ## Working on the console
 

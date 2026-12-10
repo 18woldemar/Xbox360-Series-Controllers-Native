@@ -14,7 +14,9 @@
 
 #define XA_USB_TIMEOUT_MS 1000
 #define XA_CANCEL_TIMEOUT_MS 500
+#ifndef BARRIER
 #define BARRIER() __asm__ __volatile__("lwsync" ::: "memory")
+#endif
 
 int xa_debug;
 
@@ -223,9 +225,12 @@ static void ring_get(void *dst, u32 pos, u32 n)
 /* the frame's length from its FCE header: the LEN field plus the header and trailer */
 static u32 frame_length(const struct xa_xfer *x)
 {
-	u32 len = FIELD_GET(MT_RX_FCE_INFO_LEN, get_le32(x->buffer)) + 2 * MT_CMD_HDR_LEN;
+	u32 len;
 
-	return MIN(len, x->size);
+	if (!xa_usb_has_bytes(x, 4))
+		return 0;
+	len = FIELD_GET(MT_RX_FCE_INFO_LEN, get_le32(x->buffer)) + 2 * MT_CMD_HDR_LEN;
+	return len <= x->length_after && len <= x->size ? len : 0;
 }
 
 static void prep_in(struct xa_xfer *x)
@@ -290,6 +295,12 @@ int xa_usb_start_in(struct xa_usb *usb, struct xa_xfer *x, u8 ep, u8 *buf, u32 s
 	BARRIER();
 	post(CALL_QUEUE, usb, usb->node, x);
 	return 0;
+}
+
+void xa_usb_rx_reset(void)
+{
+	rx_read = rx_write = 0;
+	BARRIER();
 }
 
 int xa_usb_rx_next(const u8 **data, u8 *ep)
@@ -374,6 +385,8 @@ int xa_usb_ctrl(struct xa_usb *usb, u8 request_type, u8 request, u16 value,
 		err = wait_done(usb, x);
 	if (err)
 		return err;
+	if (!xa_usb_has_bytes(x, len))
+		return -XA_EIO;
 	if ((request_type & USB_DIR_IN) && len)
 		memcpy(data, ctrl_bounce, len);
 	return len;

@@ -28,6 +28,8 @@ struct rx_buf {
 static struct rx_buf *rx_head, **rx_tail = &rx_head;
 static volatile sig_atomic_t stop;
 static struct xa_usb usb;
+static struct libusb_transfer *in_transfers[2 * IN_TRANSFERS];
+static unsigned in_count, in_active;
 
 static void on_signal(int sig)
 {
@@ -64,10 +66,16 @@ static void LIBUSB_CALL on_in_done(struct libusb_transfer *t)
 		}
 	}
 
-	if (t->status == LIBUSB_TRANSFER_NO_DEVICE || t->status == LIBUSB_TRANSFER_CANCELLED)
+	if (t->status == LIBUSB_TRANSFER_NO_DEVICE || t->status == LIBUSB_TRANSFER_CANCELLED) {
+		if (in_active)
+			in_active--;
 		return;
-	if (libusb_submit_transfer(t))
+	}
+	if (libusb_submit_transfer(t)) {
 		xa_log("usb: resubmit on %02x failed\n", t->endpoint);
+		if (in_active)
+			in_active--;
+	}
 }
 
 static int start_in(u8 ep, int len)
@@ -76,13 +84,34 @@ static int start_in(u8 ep, int len)
 		struct libusb_transfer *t = libusb_alloc_transfer(0);
 		u8 *buf = malloc(len);
 
-		if (!t || !buf)
+		if (!t || !buf) {
+			libusb_free_transfer(t);
+			free(buf);
 			return -XA_ENOMEM;
+		}
 		libusb_fill_bulk_transfer(t, usb.handle, ep, buf, len, on_in_done, NULL, 0);
-		if (libusb_submit_transfer(t))
+		if (libusb_submit_transfer(t)) {
+			libusb_free_transfer(t);
+			free(buf);
 			return -XA_EIO;
+		}
+		in_transfers[in_count++] = t;
+		in_active++;
 	}
 	return 0;
+}
+
+static void stop_in(void)
+{
+	for (unsigned i = 0; i < in_count; i++)
+		libusb_cancel_transfer(in_transfers[i]);
+	while (in_active)
+		libusb_handle_events_timeout(NULL, &(struct timeval){ 1, 0 });
+	for (unsigned i = 0; i < in_count; i++) {
+		free(in_transfers[i]->buffer);
+		libusb_free_transfer(in_transfers[i]);
+	}
+	in_count = 0;
 }
 
 static int open_adapter(int wait_ms)
@@ -104,7 +133,7 @@ static int open_adapter(int wait_ms)
 		xa_sleep_ms(200);
 	} while (xa_now_ms() < until);
 
-	xa_log("usb: adapter %04x:%04x not found\n", VID, PID);
+	xa_log("usb: adapter %04x not found\n", VID);
 	return -XA_ENODEV;
 }
 
@@ -276,12 +305,18 @@ int main(int argc, char **argv)
 	if (start_in(XA_MT_EP_IN_CMD | 0x80, XA_DONGLE_LEN_CMD_PKT) ||
 	    start_in(XA_MT_EP_IN_WLAN | 0x80, XA_DONGLE_LEN_WLAN_PKT)) {
 		xa_log("usb: starting IN transfers failed\n");
+		stop_in();
+		close_adapter();
+		libusb_exit(NULL);
 		return 1;
 	}
 
 	err = xa_dongle_start(&dongle);
 	if (err) {
 		xa_log("radio init failed: %d\n", err);
+		stop_in();
+		close_adapter();
+		libusb_exit(NULL);
 		return 1;
 	}
 	xa_log("radio up, waiting for controllers (Ctrl+C to stop)\n");
@@ -306,6 +341,7 @@ int main(int argc, char **argv)
 	}
 
 	xa_log("stopping\n");
+	stop_in();
 	xa_dongle_stop(&dongle);
 	close_adapter();
 	libusb_exit(NULL);

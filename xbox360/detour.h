@@ -21,6 +21,8 @@ struct detour {
 	u32 *trampoline; /* call this to run the original */
 };
 
+/* Supply KeIpiGenericCall before installing hooks. */
+void detour_init(void *ipi);
 /* hooks target -> hook; 0, or a negative error with nothing patched */
 int detour_install(struct detour *d, const char *name, void *target, const void *hook);
 

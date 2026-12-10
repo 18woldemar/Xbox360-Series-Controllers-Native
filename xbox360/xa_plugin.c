@@ -422,13 +422,14 @@ static void pad_ready(struct gip_client *gc)
 
 		if (p->connected)
 			continue;
+		xa_xinput_set_battery(i, gc->battery_level);
+		if (xa_xinput_bind(i))
+			return;
 		memset(p, 0, sizeof(*p));
 		p->wcid = gc->xc->wcid;
 		p->connected = 1;
 		gc->user = p;
 		xa_log("pad %d: ready (client %d)\n", i, gc->xc->wcid);
-		xa_xinput_set_battery(i, gc->battery_level);
-		xa_xinput_bind(i);
 		return;
 	}
 	xa_log("pad: client %d ready, but all 4 pads are taken\n", gc->xc->wcid);
@@ -637,9 +638,11 @@ static int load_all_firmware(void)
 			u32 len = 0;
 			u8 *fw = load_firmware(adapters[i].firmware, &len, &logged[i]);
 
-			if (fw && len >= 1024) {
+			if (fw && len >= 1024 && xa_mt_firmware_valid(fw, len)) {
 				g_fw[i].data = fw;
 				g_fw[i].len = len;
+			} else {
+				free(fw);
 			}
 		}
 		have += g_fw[i].data != NULL;
@@ -936,6 +939,7 @@ static void run_adapter(const u8 *fw, u32 fw_len)
 {
 	int err;
 
+	xa_usb_rx_reset();
 	memset(&g_dongle, 0, sizeof(g_dongle));
 	g_dongle.ops = &dongle_ops;
 	g_dongle.mt.usb = &g_usb;
@@ -1136,8 +1140,18 @@ BODY u32 XaThreadC(void *context)
 	xa_log("xa: driver thread started\n");
 	raise_priority();
 	/* as a boot plugin we can be up before XAM or the drives: retry those */
-	for (unsigned int ms = 0; xa_xinput_init() == -XA_ENODEV && ms < BOOT_RETRY_MS; ms += 1000)
+	int xi_err = xa_xinput_init();
+	for (unsigned int ms = 0; xi_err == -XA_ENODEV && ms < BOOT_RETRY_MS; ms += 1000) {
 		wait_ms(1000);
+		xi_err = xa_xinput_init();
+	}
+	if (xi_err) {
+		xa_log("xa: XInput initialization failed: %d\n", xi_err);
+		g_xa.last_error = xi_err;
+		g_xa.state = XA_FAILED;
+		for (;;)
+			wait_ms(1000);
+	}
 	for (unsigned int ms = 0; !load_all_firmware() && ms < BOOT_RETRY_MS; ms += 1000)
 		wait_ms(1000);
 	if (!load_all_firmware()) {
